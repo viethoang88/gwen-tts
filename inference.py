@@ -40,9 +40,27 @@ GENERATION_CONFIG = dict(
 )
 
 
-def load_model(model_path, device="cuda:0", dtype=torch.bfloat16):
+def default_device():
+    """Choose CUDA when available; MPS requires an explicit opt-in."""
+    if torch.cuda.is_available():
+        return "cuda:0"
+    return "cpu"
+
+
+def default_dtype(device):
+    if device.startswith("cuda"):
+        return torch.bfloat16
+    if device == "mps":
+        return torch.float16
+    return torch.float32
+
+
+def load_model(model_path, device=None, dtype=None):
     """Load the Gwen-TTS model."""
     from qwen_tts import Qwen3TTSModel
+
+    device = device or default_device()
+    dtype = dtype or default_dtype(device)
 
     try:
         import flash_attn  # noqa: F401
@@ -119,8 +137,8 @@ def main():
         help="Output WAV file path (default: output.wav)",
     )
     parser.add_argument(
-        "--device", type=str, default="cuda:0",
-        help="Device (default: cuda:0)",
+        "--device", type=str, default=default_device(),
+        help="Device (default: CUDA when available, otherwise CPU; MPS is experimental)",
     )
     parser.add_argument(
         "--list_speakers", action="store_true",
