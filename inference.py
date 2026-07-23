@@ -41,17 +41,40 @@ GENERATION_CONFIG = dict(
 
 
 def default_device():
-    """Choose CUDA when available; MPS requires an explicit opt-in."""
+    """Choose CUDA, then MPS (Apple Silicon), then CPU."""
     if torch.cuda.is_available():
         return "cuda:0"
+    if torch.backends.mps.is_built() and torch.backends.mps.is_available():
+        return "mps"
     return "cpu"
+
+
+def _patch_sdpa_gqa_for_mps():
+    """Keep transformers from passing enable_gqa=True to SDPA on MPS.
+
+    torch 2.6's MPS backend hard-aborts (LLVM ERROR in mps_matmul) when SDPA
+    receives unexpanded grouped-query KV heads. Returning False here makes
+    transformers expand KV heads via repeat_kv instead, which MPS handles fine.
+    """
+    from transformers.integrations import sdpa_attention
+
+    original = sdpa_attention.use_gqa_in_sdpa
+
+    def use_gqa_in_sdpa(attention_mask, key):
+        if key.device.type == "mps":
+            return False
+        return original(attention_mask, key)
+
+    sdpa_attention.use_gqa_in_sdpa = use_gqa_in_sdpa
 
 
 def default_dtype(device):
     if device.startswith("cuda"):
         return torch.bfloat16
     if device == "mps":
-        return torch.float16
+        # float16 overflows to NaN in this model's logits; MPS supports bf16
+        # on Apple Silicon with macOS 14+.
+        return torch.bfloat16
     return torch.float32
 
 
@@ -61,6 +84,9 @@ def load_model(model_path, device=None, dtype=None):
 
     device = device or default_device()
     dtype = dtype or default_dtype(device)
+
+    if device == "mps":
+        _patch_sdpa_gqa_for_mps()
 
     try:
         import flash_attn  # noqa: F401
@@ -138,7 +164,7 @@ def main():
     )
     parser.add_argument(
         "--device", type=str, default=default_device(),
-        help="Device (default: CUDA when available, otherwise CPU; MPS is experimental)",
+        help="Device (default: CUDA, then MPS on Apple Silicon, then CPU)",
     )
     parser.add_argument(
         "--list_speakers", action="store_true",

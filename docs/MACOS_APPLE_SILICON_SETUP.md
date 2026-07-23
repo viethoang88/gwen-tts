@@ -8,9 +8,11 @@ The upstream quick-start targets NVIDIA CUDA 12.4 and `flash-attn`. Those are no
 
 - macOS installs the native PyPI ARM builds of PyTorch and Torchaudio rather than CUDA wheels.
 - `flash-attn` is intentionally omitted; the program uses PyTorch SDPA attention instead.
-- Apple MPS/Metal is currently **experimental**. The Gwen/Qwen model failed during a real MPS generation test with an MPS matrix-shape error, so the script defaults to CPU on non-CUDA systems.
+- Apple MPS/Metal is **supported** and is the default device on Apple Silicon. Two macOS-specific issues are handled in `inference.py`:
+  1. torch 2.6's MPS backend aborts when transformers passes `enable_gqa=True` to SDPA (grouped-query KV heads are never expanded, producing an `mps_matmul` shape error). The script patches `use_gqa_in_sdpa` to force the `repeat_kv` path on MPS.
+  2. float16 overflows to NaN in this model's logits (`probability tensor contains inf/nan`), so MPS runs in bfloat16, matching the training dtype.
 
-CPU inference is functional but slower than an NVIDIA CUDA GPU.
+Note: on an M1, MPS and CPU generate at roughly the same speed (~0.13x realtime) — this small autoregressive model is not matmul-bound. Newer chips (M3/M4) benefit more from MPS. Both are slower than an NVIDIA CUDA GPU.
 
 ## Prerequisites
 
@@ -45,7 +47,7 @@ uv run python inference.py \
   --output output-smoke.wav
 ```
 
-Expected result: the command reports a saved 24 kHz WAV file. The script defaults to CPU on this Mac. Do not add `--device mps` unless you are deliberately testing the experimental Metal path.
+Expected result: the command reports a saved 24 kHz WAV file. The script defaults to MPS on Apple Silicon; pass `--device cpu` to force CPU.
 
 ## Use a bundled reference voice
 
@@ -88,11 +90,15 @@ Use the `macos-local-tts` branch from the fork above. It limits the CUDA wheel i
 
 ### MPS/Metal crashes with an `mps_matmul` shape error
 
-Run on CPU (the default):
+This should no longer happen — `inference.py` patches transformers' `use_gqa_in_sdpa` on MPS (torch 2.6's MPS SDPA cannot handle `enable_gqa=True`). If you still hit it, make sure you are running through `inference.py` (the patch is applied in `load_model`), or fall back to CPU:
 
 ```bash
 uv run python inference.py --text "Xin chào." --speaker yen_nhi --device cpu
 ```
+
+### `probability tensor contains inf/nan` on MPS
+
+Caused by running the model in float16. `inference.py` uses bfloat16 on MPS by default; if you pass a custom dtype, keep it at bfloat16 or float32.
 
 ### `flash-attn` warning
 
@@ -105,4 +111,4 @@ Expected on macOS. It is a CUDA-oriented optimization; the code falls back to SD
 - PyTorch 2.6.0 / Torchaudio 2.6.0
 - qwen-tts 0.1.1
 - SoX 14.4.2
-- Vietnamese smoke generation: passed, producing a valid 24 kHz PCM WAV
+- Vietnamese smoke generation: passed on both MPS (default) and CPU, producing valid 24 kHz PCM WAVs
